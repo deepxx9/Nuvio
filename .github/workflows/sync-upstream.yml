@@ -1,0 +1,110 @@
+name: Sync with upstream Nuvio
+
+# Every day: merge NuvioMedia/NuvioDesktop (branch Dev) into main, then run the
+# Windows ARM64 build. When upstream has bumped the app version, that build
+# publishes a new release, and installed copies offer the update in the app.
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  actions: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://github.com/NuvioMedia/NuvioDesktop.git
+  UPSTREAM_BRANCH: Dev
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Restore Git LFS objects
+        uses: actions/cache@v4
+        with:
+          path: .git/lfs/objects
+          key: lfs-${{ github.run_id }}
+          restore-keys: lfs-
+
+      - name: Merge upstream
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "${UPSTREAM_URL}"
+          git fetch --no-tags upstream "${UPSTREAM_BRANCH}"
+
+          if git merge-base --is-ancestor FETCH_HEAD HEAD; then
+            echo "Already up to date with upstream."
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          upstream_sha="$(git rev-parse FETCH_HEAD)"
+
+          git merge --no-ff --no-commit FETCH_HEAD || true
+          if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            echo "git merge did not start." >&2
+            exit 1
+          fi
+
+          # This fork keeps its own workflows: upstream's need upstream's secrets, and
+          # GITHUB_TOKEN may not push workflow changes. Keep main's version of every
+          # workflow file, including ones this fork deleted and upstream later edited.
+          git diff --name-only --diff-filter=U -- .github/workflows | while read -r f; do
+            if git cat-file -e "HEAD:${f}" 2>/dev/null; then
+              git checkout HEAD -- "${f}" && git add -- "${f}"
+            else
+              git rm -q -f -- "${f}"
+            fi
+          done
+          git diff --cached --name-only --diff-filter=A -- .github/workflows | xargs -r git rm -q -f --
+          git restore --source=HEAD --staged --worktree -- .github/workflows
+
+          conflicts="$(git diff --name-only --diff-filter=U)"
+          if [[ -n "${conflicts}" ]]; then
+            git merge --abort
+            title="Upstream merge needs a manual fix"
+            body="$(printf 'The daily sync could not merge upstream `%s` automatically.\n\nConflicting files:\n```\n%s\n```\n\nRun: %s' \
+              "${upstream_sha}" "${conflicts}" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")"
+            existing="$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "in:title \"${title}\"" --json number --jq '.[0].number')"
+            if [[ -n "${existing}" ]]; then
+              gh issue comment "${existing}" --repo "${GITHUB_REPOSITORY}" --body "${body}"
+            else
+              gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body "${body}"
+            fi
+            exit 1
+          fi
+
+          git commit --no-edit -m "Merge upstream NuvioDesktop ${UPSTREAM_BRANCH} (${upstream_sha:0:9})"
+          echo "changed=true" >> "${GITHUB_OUTPUT}"
+
+      # GitHub rejects commits whose LFS files it does not hold, so copy any new ones
+      # from upstream before pushing.
+      - name: Fetch new upstream LFS files
+        if: steps.merge.outputs.changed == 'true'
+        run: git lfs fetch upstream $(git rev-list --no-merges HEAD^1..HEAD^2)
+
+      - name: Push
+        if: steps.merge.outputs.changed == 'true'
+        run: git push origin HEAD:main
+
+      # Pushes made with GITHUB_TOKEN do not trigger other workflows, so start the build.
+      - name: Build and publish
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run windows-arm64.yml --repo "${GITHUB_REPOSITORY}" --ref main -f publish=true

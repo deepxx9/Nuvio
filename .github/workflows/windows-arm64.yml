@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the MSI as a GitHub release in this repository
+        description: Publish a release if this version has none yet
         type: boolean
-        default: false
+        default: true
   push:
     branches: [main]
     paths-ignore: ['**.md', 'docs/**', 'iosApp/**', 'androidApp/**']
@@ -44,9 +44,32 @@ jobs:
           path: ${{ runner.temp }}/libquickjs.dll
           if-no-files-found: error
 
+  engine:
+    name: Torrent engine for Windows ARM64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build bzip2
+      - name: Cache engine dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/engine-work/nuvio-engine/platform/windows/.deps
+          key: nuvio-engine-deps-${{ hashFiles('composeApp/build.gradle.kts') }}
+          restore-keys: nuvio-engine-deps-
+      - name: Build nuvio_engine.dll from source
+        env:
+          NUVIO_ENGINE_WORKDIR: ${{ runner.temp }}/engine-work
+        run: scripts/windows-arm64/build-engine-arm64.sh "${RUNNER_TEMP}/nuvio_engine.dll"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nuvio-engine-windows-arm64
+          path: ${{ runner.temp }}/nuvio_engine.dll
+          if-no-files-found: error
+
   windows-arm64:
     name: Windows ARM64
-    needs: quickjs
+    needs: [quickjs, engine]
     runs-on: windows-11-arm
     env:
       LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
@@ -58,6 +81,12 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: libquickjs-windows-arm64
+          path: composeApp/src/desktopMain/native/windows/arm64
+
+      - name: Use the torrent engine built from source
+        uses: actions/download-artifact@v8
+        with:
+          name: nuvio-engine-windows-arm64
           path: composeApp/src/desktopMain/native/windows/arm64
 
       # An ARM64 JDK makes Gradle report os.arch=aarch64, which switches every native
@@ -154,7 +183,7 @@ jobs:
             if ($m -ne 0xAA64 -and $m -ne 0xA641) { $bad += ('{0}  0x{1:X4}' -f $f.FullName, $m) }
           }
           Write-Host "Checked $($files.Count) native files."
-          foreach ($need in @("player_bridge.dll", "libmpv-2.dll", "WebView2Loader.dll", "libquickjs.dll", "sherpa-onnx-jni.dll")) {
+          foreach ($need in @("player_bridge.dll", "libmpv-2.dll", "WebView2Loader.dll", "libquickjs.dll", "sherpa-onnx-jni.dll", "nuvio_engine.dll")) {
             if (-not ($files | Where-Object Name -eq $need)) { throw "$need is missing from the build." }
           }
           if ($bad.Count -gt 0) { $bad | ForEach-Object { Write-Host $_ }; throw "Non-ARM64 native files found." }
@@ -182,18 +211,36 @@ jobs:
           path: ${{ steps.collect.outputs.dir }}
           if-no-files-found: error
 
+      # The tag is exactly the app version (e.g. 0.1.42-alpha), like upstream's releases:
+      # the in-app updater compares it with the installed version, so any suffix would
+      # make every install look outdated.
       - name: Publish release
-        if: inputs.publish
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.collect.outputs.version }}
           DIST: ${{ steps.collect.outputs.dir }}
         run: |
-          tag="${VERSION}-arm64"
-          gh release create "${tag}" "${DIST}"/* \
+          if gh release view "${VERSION}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "Release ${VERSION} already exists; the next upstream version publishes a new one."
+            exit 0
+          fi
+          shopt -s nullglob
+          msi=("${DIST}"/*.msi)
+          notes="Native Windows on ARM64 build of upstream Nuvio Desktop ${VERSION}.
+
+          - **Install:** download the .msi and run it. It upgrades an existing Nuvio install in place.
+          - **Portable:** unzip the -portable.zip and run Nuvio.exe.
+
+          Upstream changes: https://github.com/NuvioMedia/NuvioDesktop/releases/tag/${VERSION}"
+          if (( ${#msi[@]} == 0 )); then
+            notes="${notes}
+
+          This release has no MSI, so the in-app updater will not offer it: use the portable zip."
+          fi
+          gh release create "${VERSION}" "${DIST}"/* \
             --repo "${GITHUB_REPOSITORY}" \
             --target "${GITHUB_SHA}" \
-            --title "Nuvio ${VERSION} for Windows on ARM" \
-            --prerelease \
-            --notes "Native ARM64 build of upstream Nuvio Desktop ${VERSION}. Install the MSI, or unzip the portable build and run Nuvio.exe. P2P (torrent) streaming is not available on ARM64 yet."
+            --title "${VERSION} (Windows ARM64)" \
+            --notes "$(printf '%s' "${notes}" | sed 's/^          //')"

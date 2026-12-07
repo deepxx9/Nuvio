@@ -25,14 +25,20 @@ Upstream ships only an x64 MSI. On Windows on ARM that runs under Prism emulatio
 | Player bridge + WebView2 loader | x64, emulated | ARM64, built with MSVC `vcvarsarm64` |
 | Plugins (QuickJS) | x64, emulated | ARM64, cross-built from quickjs-kt source (`scripts/windows-arm64/build-quickjs-arm64.sh`) |
 | Audio sync (sherpa-onnx) | x64, emulated | ARM64 (`win-arm64` upstream jar) |
-| P2P / torrent engine | x64, emulated | **Not available yet**: the engine is only published as an x64 binary |
+| P2P / torrent engine | x64, emulated | ARM64, built from [nuvio-engine](https://github.com/NuvioMedia/nuvio-engine) source at the version the app pins (`scripts/windows-arm64/build-engine-arm64.sh`) |
 
-The in-app updater on an ARM64 build checks this repository's releases, and it never offers an installer built for another CPU.
+### How updates work
+
+1. Every day, the *Sync with upstream Nuvio* workflow merges the official app's latest code into `main`.
+2. It then starts the *Windows ARM64 build*. When upstream has moved to a new version (for example `0.1.43-alpha`), that build publishes a release here, tagged with exactly that version.
+3. On startup, Nuvio checks this repository's releases. When there is a newer one, it offers the update, downloads the ARM64 MSI, and installs it over your current install. It never picks an x64 installer.
+
+If upstream changes the same code this fork changes, the sync stops instead of guessing. It opens an issue titled *Upstream merge needs a manual fix* (GitHub emails you), and nothing is published until that is resolved. Your installed app keeps working meanwhile.
 
 ### Get it
 
 * **Releases:** download `Nuvio-Windows-arm64-<version>.msi` (or the `-portable.zip`) from this repository's Releases.
-* **Build in the cloud:** Actions → *Windows ARM64 build* → *Run workflow*. Tick *publish* to turn the result into a release. It runs on GitHub's free `windows-11-arm` runners.
+* **Build in the cloud:** this happens on its own (see below). To force a build: Actions → *Windows ARM64 build* → *Run workflow*. It runs on GitHub's free `windows-11-arm` runners.
 * **Optional API keys:** Trakt, Supabase sync and MDBList need keys. Base64-encode a `local.properties` holding `NUVIO_SUPABASE_URL`, `NUVIO_SUPABASE_ANON_KEY`, `TRAKT_CLIENT_ID`, `TRAKT_CLIENT_SECRET` and `MDBLIST_CLIENT_ID`, and save it as the repository secret `NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64`. Without it the app still builds and runs, but those integrations are off.
 
 ### Build on the Surface itself
