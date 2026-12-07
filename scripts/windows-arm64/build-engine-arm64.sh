@@ -42,8 +42,19 @@ fi
 work="${NUVIO_ENGINE_WORKDIR:-$(mktemp -d)}"
 src="${work}/nuvio-engine"
 if [[ ! -d "${src}/.git" ]]; then
+  # CI restores a dependency cache into ${src}/platform/windows/.deps before this runs,
+  # and git will not clone into a non-empty folder: clone beside it, then move the cache in.
+  clone="${src}.clone.$$"
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v${engine_version}" \
-    https://github.com/NuvioMedia/nuvio-engine.git "${src}"
+    https://github.com/NuvioMedia/nuvio-engine.git "${clone}"
+  if [[ -d "${src}/platform/windows/.deps" ]]; then
+    mkdir -p "${clone}/platform/windows"
+    mv "${src}/platform/windows/.deps" "${clone}/platform/windows/.deps"
+  fi
+  if [[ -e "${src}" ]]; then
+    mv "${src}" "${src}.stale.$$"
+  fi
+  mv "${clone}" "${src}"
 fi
 
 # Boost's own download host is sometimes unreachable; seed the same archive from the

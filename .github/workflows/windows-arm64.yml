@@ -100,6 +100,14 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      # The Gradle build configures the Android modules too, which needs an SDK
+      # location even for desktop tasks. windows-11-arm images ship none (the x64
+      # images do). This installs cmdline-tools, accepts licenses and sets ANDROID_HOME,
+      # so the Android plugin can fetch anything else it needs.
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
       - name: Check JDK architecture
         shell: pwsh
         run: |
@@ -117,6 +125,8 @@ jobs:
             sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_|NUVIO_MACOS_)/d' local.properties
           else
             echo "::notice::NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 is not set; building without API keys."
+            # generateRuntimeConfigs declares the file as an input, so it must exist.
+            : > local.properties
           fi
 
       - name: WebView2 SDK
