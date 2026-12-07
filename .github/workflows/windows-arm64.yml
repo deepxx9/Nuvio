@@ -147,7 +147,67 @@ jobs:
             --stacktrace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # JDK 25 AOT cache (JEP 483/514/515): record a real startup of the packaged app, then
+      # write a cache of loaded+linked classes and method profiles into the app image, so
+      # installed copies start faster. Any failure here ships the app without the cache.
+      - name: Train AOT cache (faster startup)
+        id: aot
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $app = (Resolve-Path "composeApp\build\compose\binaries\main-release\app\Nuvio").Path
+          $cfg = Join-Path $app "app\Nuvio.cfg"
+          $cache = Join-Path $app "app\nuvio.aot"
+          $work = Join-Path $env:RUNNER_TEMP "aot"
+          New-Item -ItemType Directory -Force $work | Out-Null
+          $conf = Join-Path $work "nuvio.aotconf"
+          function Run-Nuvio([string]$opts, [int]$timeoutMs) {
+            $env:JAVA_TOOL_OPTIONS = $opts
+            try {
+              $p = Start-Process -FilePath (Join-Path $app "Nuvio.exe") -PassThru
+              if (-not $p.WaitForExit($timeoutMs)) { $p.Kill(); throw "Nuvio.exe did not exit within $timeoutMs ms" }
+              return $p.ExitCode
+            } finally { Remove-Item Env:JAVA_TOOL_OPTIONS -ErrorAction SilentlyContinue }
+          }
+          try {
+            # 1. Training run: start the app, let home load, exit normally after 25 s.
+            $code = Run-Nuvio "-XX:AOTMode=record -XX:AOTConfiguration=$conf -Dnuvio.desktop.aotTrainingExitMs=25000" 180000
+            Write-Host "Training run exit code: $code"
+            if (-not (Test-Path $conf)) { throw "The training run wrote no AOT configuration." }
+            # 2. Assembly run: same launcher, so the same runtime, classpath and JVM options.
+            $code = Run-Nuvio "-XX:AOTMode=create -XX:AOTConfiguration=$conf -XX:AOTCache=$cache" 300000
+            Write-Host "Cache creation exit code: $code"
+            if (-not (Test-Path $cache) -or (Get-Item $cache).Length -eq 0) { throw "No AOT cache was created." }
+            # 3. Use it. AOTMode defaults to auto: a cache that does not match is ignored
+            #    with a warning and the app starts normally.
+            $text = Get-Content $cfg -Raw
+            if ($text -notmatch '\[JavaOptions\]') { throw "No [JavaOptions] section in $cfg" }
+            $text = $text -replace '\[JavaOptions\]\r?\n', "[JavaOptions]`r`njava-options=-XX:AOTCache=`$APPDIR\nuvio.aot`r`n"
+            Set-Content -Path $cfg -Value $text -NoNewline -Encoding utf8
+            # 4. Check: one more launch with AOT logging must show the cache in use.
+            $log = Join-Path $work "check.log"
+            Run-Nuvio "-Xlog:aot=info,cds=info:file=$log -Dnuvio.desktop.aotTrainingExitMs=10000" 120000 | Out-Null
+            if (Test-Path $log) {
+              Get-Content $log -Tail 40
+              if (Select-String -Path $log -Pattern 'mismatch|disabled|Unable to use|error' -Quiet) {
+                Write-Host "::warning::The AOT cache check log reports a problem; see the log above."
+              }
+            }
+            $mb = [math]::Round((Get-Item $cache).Length / 1MB, 1)
+            Write-Host "::notice::AOT cache added to the app ($mb MB)."
+          } catch {
+            Write-Host "::warning::AOT cache skipped: $($_.Exception.Message)"
+            Remove-Item $cache -ErrorAction SilentlyContinue
+            $text = Get-Content $cfg -Raw
+            if ($text -match 'AOTCache') {
+              Set-Content -Path $cfg -Value ($text -replace "java-options=-XX:AOTCache=[^\r\n]*\r?\n", '') -NoNewline -Encoding utf8
+            }
+          }
+          $global:LASTEXITCODE = 0
+
       # WiX packaging is the least tested part on ARM64; the portable build stands alone.
+      # -x createReleaseDistributable: package the trained app image as is (rebuilding it
+      # would drop the AOT cache and change the jar timestamps the cache was checked against).
       - name: Build MSI
         id: msi
         continue-on-error: true
@@ -155,6 +215,7 @@ jobs:
         run: |
           & .\gradlew.bat `
             :composeApp:packageReleaseMsi `
+            -x :composeApp:createReleaseDistributable `
             "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
             "-Pnuvio.windows.libmpv.runtimeDir=$env:LIBMPV_ARM64_DIR" `
             "-Pcompose.desktop.packaging.checkJdkVendor=false" `
