@@ -105,12 +105,26 @@ jobs:
         shell: pwsh
         run: ./scripts/windows-arm64/fetch-libmpv-arm64.ps1 -OutDir "$env:RUNNER_TEMP\libmpv-arm64"
 
-      - name: Build MSI and portable app
+      - name: Build portable app
+        shell: pwsh
+        run: |
+          & .\gradlew.bat `
+            :composeApp:createReleaseDistributable `
+            "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
+            "-Pnuvio.windows.libmpv.runtimeDir=$env:LIBMPV_ARM64_DIR" `
+            "-Pcompose.desktop.packaging.checkJdkVendor=false" `
+            --no-configuration-cache `
+            --stacktrace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # WiX packaging is the least tested part on ARM64; the portable build stands alone.
+      - name: Build MSI
+        id: msi
+        continue-on-error: true
         shell: pwsh
         run: |
           & .\gradlew.bat `
             :composeApp:packageReleaseMsi `
-            :composeApp:createReleaseDistributable `
             "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
             "-Pnuvio.windows.libmpv.runtimeDir=$env:LIBMPV_ARM64_DIR" `
             "-Pcompose.desktop.packaging.checkJdkVendor=false" `
@@ -153,10 +167,10 @@ jobs:
         run: |
           $out = Join-Path $env:RUNNER_TEMP "dist"
           New-Item -ItemType Directory -Force $out | Out-Null
-          $msi = Get-ChildItem "composeApp\build\compose\release-msis" -Filter "Nuvio-Windows-arm64-*.msi" | Select-Object -First 1
-          if (-not $msi) { throw "ARM64 MSI not found." }
-          Copy-Item $msi.FullName $out
-          $version = $msi.BaseName -replace '^Nuvio-Windows-arm64-', ''
+          $version = (Get-Content "composeApp\Configuration\DesktopVersion.properties" |
+            Where-Object { $_ -match '^VERSION_NAME=' }) -replace '^VERSION_NAME=', ''
+          $msi = Get-ChildItem "composeApp\build\compose\release-msis" -Filter "Nuvio-Windows-arm64-*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($msi) { Copy-Item $msi.FullName $out } else { Write-Host "::warning::MSI packaging failed; publishing the portable build only." }
           Compress-Archive -Path "composeApp\build\compose\binaries\main-release\app\Nuvio" `
             -DestinationPath (Join-Path $out "Nuvio-Windows-arm64-$version-portable.zip")
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
