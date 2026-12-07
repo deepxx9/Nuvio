@@ -22,6 +22,7 @@ import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTes
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -917,7 +918,7 @@ val windowsArm64EngineDll = layout.projectDirectory.file("src/desktopMain/native
 
 // Reads the COFF machine field of a PE file: 0x8664 = x64, 0xAA64 = ARM64, 0x14C = x86.
 fun peMachineArch(file: File): String? = runCatching {
-    java.io.RandomAccessFile(file, "r").use { raf ->
+    RandomAccessFile(file, "r").use { raf ->
         fun u16(at: Long): Int { raf.seek(at); return raf.read() or (raf.read() shl 8) }
         fun u32(at: Long): Long { raf.seek(at); return (0..3).fold(0L) { acc, i -> acc or (raf.read().toLong() shl (8 * i)) } }
         if (u16(0) != 0x5A4D) return@use null
