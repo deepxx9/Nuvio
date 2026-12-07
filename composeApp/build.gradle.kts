@@ -792,6 +792,13 @@ val windowsVcvarsRelativePath = when (windowsPlayerBridgeArch) {
     "arm64" -> "VC\\Auxiliary\\Build\\vcvarsarm64.bat"
     else -> "VC\\Auxiliary\\Build\\vcvars64.bat"
 }
+// vswhere must look for the MSVC toolset that targets this host; the x86/x64 component
+// is not guaranteed to be installed on Windows on ARM machines.
+val windowsVcToolsComponent = when (windowsPlayerBridgeArch) {
+    "arm64" -> "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+    else -> "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+}
+val isWindowsArm64Host = isWindowsHost && windowsPlayerBridgeArch == "arm64"
 val windowsVcvarsPath = providers.gradleProperty("nuvio.windows.vcvars.path").orNull
     ?.takeIf { it.isNotBlank() }
 val windowsPlayerBridgeJavaHome = providers.systemProperty("java.home").get()
@@ -856,7 +863,7 @@ val windowsPlayerBridgeCommand = if (missingWindowsPlayerBridgeInputs.isNotEmpty
         if ([string]::IsNullOrWhiteSpace(${'$'}vcvars)) {
           ${'$'}vswhere = ${psSingleQuote(windowsVsWhere.absolutePath)}
           if (Test-Path -LiteralPath ${'$'}vswhere) {
-            ${'$'}vcvars = & ${'$'}vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find ${psSingleQuote(windowsVcvarsRelativePath)} | Select-Object -First 1
+            ${'$'}vcvars = & ${'$'}vswhere -latest -products '*' -requires ${windowsVcToolsComponent} -find ${psSingleQuote(windowsVcvarsRelativePath)} | Select-Object -First 1
           }
         }
         if ([string]::IsNullOrWhiteSpace(${'$'}vcvars) -or -not (Test-Path -LiteralPath ${'$'}vcvars)) {
@@ -905,9 +912,44 @@ val buildWindowsPlayerBridge = tasks.register<Exec>("buildWindowsPlayerBridge") 
     commandLine(windowsPlayerBridgeCommand)
 }
 
+val windowsArm64QuickJsDll = layout.projectDirectory.file("src/desktopMain/native/windows/arm64/libquickjs.dll").asFile
+
+// Reads the COFF machine field of a PE file: 0x8664 = x64, 0xAA64 = ARM64, 0x14C = x86.
+fun peMachineArch(file: File): String? = runCatching {
+    java.io.RandomAccessFile(file, "r").use { raf ->
+        fun u16(at: Long): Int { raf.seek(at); return raf.read() or (raf.read() shl 8) }
+        fun u32(at: Long): Long { raf.seek(at); return (0..3).fold(0L) { acc, i -> acc or (raf.read().toLong() shl (8 * i)) } }
+        if (u16(0) != 0x5A4D) return@use null
+        when (u16(u32(0x3C) + 4)) {
+            0x8664 -> "x64"
+            0xAA64 -> "arm64"
+            0x14C -> "x86"
+            else -> "unknown"
+        }
+    }
+}.getOrNull()
+
 val prepareWindowsPlayerRuntime = tasks.register<Sync>("prepareWindowsPlayerRuntime") {
     enabled = isWindowsHost
     into(windowsPlayerRuntimeOutput)
+    doFirst {
+        // A DLL built for another CPU fails at runtime with a vague load error, so stop here.
+        val libmpv = windowsLibmpvRuntimeDir?.resolve("libmpv-2.dll")?.takeIf(File::exists)
+            ?: windowsLibmpvDll?.takeIf(File::exists)
+        val libmpvArch = libmpv?.let(::peMachineArch)
+        if (libmpv != null && libmpvArch != null && libmpvArch != windowsPlayerBridgeArch) {
+            throw GradleException(
+                "libmpv-2.dll at ${libmpv.absolutePath} is built for $libmpvArch but this build targets " +
+                    "$windowsPlayerBridgeArch. Pass -Pnuvio.windows.libmpv.runtimeDir=<folder with a " +
+                    "$windowsPlayerBridgeArch libmpv-2.dll> (Windows ARM64: scripts/windows-arm64/fetch-libmpv-arm64.ps1).",
+            )
+        }
+        if (isWindowsArm64Host && !windowsArm64QuickJsDll.exists()) {
+            throw GradleException(
+                "Missing ${windowsArm64QuickJsDll.absolutePath}. Build it with scripts/windows-arm64/build-quickjs-arm64.sh.",
+            )
+        }
+    }
     if (windowsWebView2LoaderDll.exists()) {
         from(windowsWebView2LoaderDll)
     }
@@ -980,8 +1022,18 @@ tasks.withType<Jar>().configureEach {
         from(windowsPlayerRuntimeOutput) {
             into("native/windows")
         }
-        from(layout.projectDirectory.file("src/desktopMain/native/windows/engine/nuvio_engine.dll")) {
-            into("native/windows")
+        // The prebuilt torrent engine is x64-only and an ARM64 JVM cannot load it.
+        if (!isWindowsArm64Host) {
+            from(layout.projectDirectory.file("src/desktopMain/native/windows/engine/nuvio_engine.dll")) {
+                into("native/windows")
+            }
+        }
+        // quickjs-kt publishes no windows_aarch64 library, so the fork ships its own build
+        // (see scripts/windows-arm64/build-quickjs-arm64.sh).
+        if (isWindowsArm64Host) {
+            from(windowsArm64QuickJsDll) {
+                into("jni/windows_aarch64")
+            }
         }
     }
     if (isLinuxHost && name == "desktopJar") {
@@ -1088,6 +1140,10 @@ val sherpaOnnxDesktopJars = buildMap {
         isLinuxHost -> put(
             "sherpa-onnx-native-lib-linux-x64-$sherpaOnnxVersion.jar",
             "30c93b59381113f9c20aedbbf9fc1ad399158f6bc03dddc0f8934a6e28e069ba",
+        )
+        isWindowsArm64Host -> put(
+            "sherpa-onnx-native-lib-win-arm64-$sherpaOnnxVersion.jar",
+            "986660bef51f0ca4f5635b763c172c64bb056eabebcd319f42185d7b23337fb8",
         )
         isWindowsHost -> put(
             "sherpa-onnx-native-lib-win-x64-$sherpaOnnxVersion.jar",
