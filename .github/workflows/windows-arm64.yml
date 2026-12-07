@@ -252,6 +252,41 @@ jobs:
           # tar exits non-zero for jars without those folders; that is expected.
           $global:LASTEXITCODE = 0
 
+      # Libraries other jars load at runtime (Skiko for rendering, JNA) must have an ARM64
+      # variant, or the app falls back or crashes on ARM. Lists every DLL inside the jars.
+      - name: Verify ARM64 variants of jar-embedded native libraries
+        shell: pwsh
+        run: |
+          $app = "composeApp\build\compose\binaries\main-release\app\Nuvio\app"
+          $entries = @()
+          foreach ($jar in Get-ChildItem $app -Filter "*.jar") {
+            $list = & tar.exe -tf $jar.FullName 2>$null
+            foreach ($e in $list) { if ($e -match '\.dll$') { $entries += "$($jar.Name)!$e" } }
+          }
+          $global:LASTEXITCODE = 0
+          Write-Host "Windows DLLs inside jars:"; $entries | ForEach-Object { Write-Host "  $_" }
+          $armPattern = '(?i)(arm64|aarch64)'
+          $required = @{
+            'Skiko (rendering)' = '(?i)skiko.*(arm64|aarch64).*\.dll$'
+            'JNA'               = '(?i)com/sun/jna/win32-aarch64/jnidispatch\.dll$'
+          }
+          $missing = @()
+          foreach ($k in $required.Keys) {
+            if (-not ($entries | Where-Object { $_ -match $required[$k] })) { $missing += $k }
+          }
+          # Any library shipped for x64/x86 only (no ARM64 file of the same name anywhere).
+          $byName = $entries | Group-Object { ($_ -split '/')[-1].ToLowerInvariant() }
+          $x64Only = @()
+          foreach ($g in $byName) {
+            $hasArm = $g.Group | Where-Object { $_ -match $armPattern }
+            $isWinX = $g.Group | Where-Object { $_ -match '(?i)(x86|x64|amd64|win32-x86)' }
+            if ($isWinX -and -not $hasArm) { $x64Only += $g.Name }
+          }
+          if ($x64Only.Count -gt 0) {
+            Write-Host "::warning::Native libraries with no ARM64 variant: $($x64Only -join ', ')"
+          }
+          if ($missing.Count -gt 0) { throw "Missing ARM64 native library for: $($missing -join ', ')" }
+
       - name: Collect artifacts
         id: collect
         shell: pwsh
