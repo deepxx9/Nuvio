@@ -80,7 +80,7 @@ cmake -S "${native}" -B "${work}/build" -G Ninja \
   -DTARGET_PLATFORM=windows_aarch64 \
   -DLIBRARY_TYPE=shared \
   -DPLATFORM_JAVA_HOME="${jdk}" \
-  -DCMAKE_BUILD_TYPE=MinSizeRel >/dev/null
+  -DCMAKE_BUILD_TYPE=Release >/dev/null
 ninja -C "${work}/build" >/dev/null
 
 dll="${work}/build/libquickjs.dll"
