@@ -75,6 +75,37 @@ class AppUpdateAssetSelectionTest {
     }
 
     @Test
+    fun `never offers an installer for another architecture even when it is the only one`() {
+        val selected = selectBestUpdateAsset(
+            assets = listOf(asset("Nuvio-Windows-x64-0.2.0.msi")),
+            selector = AppUpdateAssetSelector(
+                fileExtensions = listOf(".msi", ".exe"),
+                preferredNameFragments = listOf("arm64", "aarch64", "windows"),
+                excludedNameFragments = listOf("x64", "x86_64", "amd64"),
+            ),
+        )
+
+        assertNull(selected)
+    }
+
+    @Test
+    fun `picks the arm64 installer when foreign architectures are excluded`() {
+        val selected = selectBestUpdateAsset(
+            assets = listOf(
+                asset("Nuvio-Windows-x64-0.2.0.msi"),
+                asset("Nuvio-Windows-arm64-0.2.0.msi"),
+            ),
+            selector = AppUpdateAssetSelector(
+                fileExtensions = listOf(".msi"),
+                preferredNameFragments = listOf("windows"),
+                excludedNameFragments = listOf("x64", "x86_64", "amd64"),
+            ),
+        )
+
+        assertEquals("Nuvio-Windows-arm64-0.2.0.msi", selected?.name)
+    }
+
+    @Test
     fun `returns null when no asset matches the selector`() {
         val selected = selectBestUpdateAsset(
             assets = listOf(

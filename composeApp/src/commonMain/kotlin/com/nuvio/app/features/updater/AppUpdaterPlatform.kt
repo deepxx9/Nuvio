@@ -13,6 +13,9 @@ data class AppUpdateAssetSelector(
     val contentTypes: List<String> = emptyList(),
     val preferredNameFragments: List<String> = emptyList(),
     val fallbackNameFragments: List<String> = emptyList(),
+    // Assets whose name contains one of these are never offered, e.g. an x64 installer on an
+    // ARM64 machine: it would replace a native build with one that runs under emulation.
+    val excludedNameFragments: List<String> = emptyList(),
 )
 
 expect object AppUpdaterPlatform {

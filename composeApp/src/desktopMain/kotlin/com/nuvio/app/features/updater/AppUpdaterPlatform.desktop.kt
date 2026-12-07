@@ -52,13 +52,25 @@ actual object AppUpdaterPlatform {
     actual val isSupported: Boolean
         get() = currentOs != DesktopUpdaterOs.UNKNOWN && linuxInstallMethod != LinuxInstallMethod.FLATPAK
 
-    actual val releaseSource: AppUpdateReleaseSource = AppUpdateReleaseSource(
-        owner = "NuvioMedia",
-        repo = "NuvioDesktop",
-        channelBranch = null,
-        includePrereleases = true,
-        userAgent = "NuvioDesktop",
-    )
+    // Upstream publishes no Windows ARM64 build, so ARM64 Windows updates come from the fork
+    // that builds one (deepxx9/Nuvio, see .github/workflows/windows-arm64.yml).
+    actual val releaseSource: AppUpdateReleaseSource = if (isWindowsArm64()) {
+        AppUpdateReleaseSource(
+            owner = "deepxx9",
+            repo = "Nuvio",
+            channelBranch = null,
+            includePrereleases = true,
+            userAgent = "NuvioDesktop-arm64",
+        )
+    } else {
+        AppUpdateReleaseSource(
+            owner = "NuvioMedia",
+            repo = "NuvioDesktop",
+            channelBranch = null,
+            includePrereleases = true,
+            userAgent = "NuvioDesktop",
+        )
+    }
 
     actual val assetSelector: AppUpdateAssetSelector
         get() = currentOs.assetSelector(linuxInstallMethod)
@@ -197,16 +209,19 @@ private enum class DesktopUpdaterOs {
                 fileExtensions = listOf(".msi", ".exe"),
                 preferredNameFragments = archFragments + listOf("windows", "win"),
                 fallbackNameFragments = listOf("universal", "all"),
+                excludedNameFragments = foreignArchitectureFragments(),
             )
             MACOS -> AppUpdateAssetSelector(
                 fileExtensions = listOf(".dmg", ".pkg"),
                 preferredNameFragments = archFragments + listOf("macos", "mac", "darwin"),
                 fallbackNameFragments = listOf("universal", "all"),
+                excludedNameFragments = foreignArchitectureFragments(),
             )
             LINUX -> AppUpdateAssetSelector(
                 fileExtensions = linuxUpdateFileExtensions(linuxInstallMethod),
                 preferredNameFragments = archFragments + listOf("linux"),
                 fallbackNameFragments = listOf("universal", "all"),
+                excludedNameFragments = foreignArchitectureFragments(),
             )
             UNKNOWN -> AppUpdateAssetSelector(fileExtensions = emptyList())
         }
@@ -223,6 +238,21 @@ private enum class DesktopUpdaterOs {
             }
         }
     }
+}
+
+private fun isWindowsArm64(): Boolean {
+    val osName = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
+    val arch = System.getProperty("os.arch").orEmpty().lowercase(Locale.ROOT)
+    return osName.contains("win") && (arch == "aarch64" || arch == "arm64")
+}
+
+// Name fragments of the 64-bit architecture this process is not running on.
+internal fun foreignArchitectureFragments(
+    arch: String = System.getProperty("os.arch").orEmpty(),
+): List<String> = when (arch.lowercase(Locale.ROOT)) {
+    "aarch64", "arm64" -> listOf("x64", "x86_64", "amd64")
+    "amd64", "x86_64", "x64" -> listOf("arm64", "aarch64")
+    else -> emptyList()
 }
 
 private fun desktopArchitectureFragments(): List<String> {
