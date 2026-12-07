@@ -1866,7 +1866,13 @@ private:
             } else {
                 setMpvOptionStringLocked("vd-lavc-software-fallback", "yes");
             }
+#if defined(_M_ARM64)
+            // Snapdragon CPUs have 8-12 cores; software-decoded AV1 (no hardware decoder
+            // on 8cx Gen 1-3 / SQ1-SQ3) drops frames on 4 threads. 0 = auto (per core count).
+            setMpvOptionStringLocked("vd-lavc-threads", "0");
+#else
             setMpvOptionStringLocked("vd-lavc-threads", "4");
+#endif
             setMpvOptionStringLocked("tone-mapping", "bt.2390");
             setMpvOptionStringLocked("dither-depth", "auto");
             if (fastProfile) {
