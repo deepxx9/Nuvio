@@ -139,6 +139,7 @@ jobs:
         run: |
           & .\gradlew.bat `
             :composeApp:createReleaseDistributable `
+            :composeApp:writeDesktopVersion `
             "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
             "-Pnuvio.windows.libmpv.runtimeDir=$env:LIBMPV_ARM64_DIR" `
             "-Pcompose.desktop.packaging.checkJdkVendor=false" `
@@ -196,8 +197,10 @@ jobs:
         run: |
           $out = Join-Path $env:RUNNER_TEMP "dist"
           New-Item -ItemType Directory -Force $out | Out-Null
-          $version = (Get-Content "composeApp\Configuration\DesktopVersion.properties" |
-            Where-Object { $_ -match '^VERSION_NAME=' }) -replace '^VERSION_NAME=', ''
+          # Upstream version plus this fork's ARM revision, e.g. 0.1.42-alpha.arm.1
+          # (see composeApp/Configuration/ArmRevision.properties).
+          $version = (Get-Content "composeApp\build\desktop-version.txt" -Raw).Trim()
+          if (-not $version) { throw "composeApp/build/desktop-version.txt is empty." }
           $msi = Get-ChildItem "composeApp\build\compose\release-msis" -Filter "Nuvio-Windows-arm64-*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($msi) { Copy-Item $msi.FullName $out } else { Write-Host "::warning::MSI packaging failed; publishing the portable build only." }
           Compress-Archive -Path "composeApp\build\compose\binaries\main-release\app\Nuvio" `
@@ -228,12 +231,13 @@ jobs:
           fi
           shopt -s nullglob
           msi=("${DIST}"/*.msi)
-          notes="Native Windows on ARM64 build of upstream Nuvio Desktop ${VERSION}.
+          upstream="${VERSION%%.arm.*}"
+          notes="Native Windows on ARM64 build of upstream Nuvio Desktop ${upstream}.
 
           - **Install:** download the .msi and run it. It upgrades an existing Nuvio install in place.
           - **Portable:** unzip the -portable.zip and run Nuvio.exe.
 
-          Upstream changes: https://github.com/NuvioMedia/NuvioDesktop/releases/tag/${VERSION}"
+          Upstream changes: https://github.com/NuvioMedia/NuvioDesktop/releases/tag/${upstream}"
           if (( ${#msi[@]} == 0 )); then
             notes="${notes}
 

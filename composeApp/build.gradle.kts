@@ -462,16 +462,36 @@ val desktopVersionProps = Properties().apply {
         desktopVersionConfigFile.inputStream().use { load(it) }
     }
 }
-val desktopReleaseVersionName = (
+val upstreamDesktopVersionName = (
     providers.gradleProperty("nuvio.desktop.versionName").orNull
         ?: System.getenv("NUVIO_DESKTOP_VERSION_NAME")
         ?: supabaseProps.getProperty("NUVIO_DESKTOP_VERSION_NAME")
         ?: desktopVersionProps.getProperty("VERSION_NAME")
         ?: "0.1.0"
     ).trim()
-require(desktopReleaseVersionName.isNotBlank()) {
+require(upstreamDesktopVersionName.isNotBlank()) {
     "Desktop version name must not be blank."
 }
+
+// Windows ARM64 fork: releases are tagged with the app version, so a fork-only change at
+// the same upstream version needs its own version to reach installed apps. ArmRevision
+// .properties holds REVISION for one UPSTREAM_VERSION; when upstream moves on, the revision
+// is ignored (reset to 0) until it is bumped for the new version. Other platforms: unchanged.
+val isWindowsArm64BuildHost = System.getProperty("os.name").contains("win", ignoreCase = true) &&
+    System.getProperty("os.arch").lowercase() in setOf("aarch64", "arm64")
+val armRevisionProps = Properties().apply {
+    val file = rootProject.file("composeApp/Configuration/ArmRevision.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val armRevision: Int = (
+    providers.gradleProperty("nuvio.arm.revision").orNull?.trim()?.toIntOrNull()
+        ?: armRevisionProps.getProperty("REVISION")?.trim()?.toIntOrNull()
+            ?.takeIf { armRevisionProps.getProperty("UPSTREAM_VERSION")?.trim() == upstreamDesktopVersionName }
+        ?: 0
+    ).takeIf { isWindowsArm64BuildHost } ?: 0
+require(armRevision in 0..99) { "ARM revision must be between 0 and 99, got $armRevision." }
+val desktopReleaseVersionName =
+    if (armRevision > 0) "$upstreamDesktopVersionName.arm.$armRevision" else upstreamDesktopVersionName
 val desktopReleaseVersionCode = (
     providers.gradleProperty("nuvio.desktop.versionCode").orNull
         ?: System.getenv("NUVIO_DESKTOP_VERSION_CODE")
@@ -481,7 +501,25 @@ val desktopReleaseVersionCode = (
     ?.takeIf { it.isNotBlank() }
     ?.toIntOrNull()
     ?: 1
-val desktopReleasePackageVersion = jpackageCompatibleVersion(desktopReleaseVersionName)
+val desktopReleasePackageVersion = jpackageCompatibleVersion(upstreamDesktopVersionName).let { base ->
+    if (!isWindowsArm64BuildHost) return@let base
+    // MSI compares only major.minor.build, so the revision goes into the build field:
+    // 0.1.42 rev 3 -> 1.1.4203. Always above upstream's own 1.1.42 for that version (the
+    // ARM64 MSI upgrades an x64 install in place) and below the next version's 1.1.4300.
+    val (major, minor, patch) = base.split('.').map(String::toInt)
+    val build = patch * 100 + armRevision
+    require(build <= 65535) { "MSI build number $build is above 65535." }
+    "$major.$minor.$build"
+}
+
+// CI reads the final version from here (release tag and asset names).
+tasks.register("writeDesktopVersion") {
+    val out = layout.buildDirectory.file("desktop-version.txt")
+    val versionName = desktopReleaseVersionName
+    outputs.file(out)
+    outputs.upToDateWhen { false }
+    doLast { out.get().asFile.apply { parentFile.mkdirs(); writeText(versionName) } }
+}
 val windowsMsiUpgradeUuid = "395990ee-9b8a-3548-922c-e7a23a495b8d"
 val iosDistribution = (
     providers.gradleProperty("nuvio.ios.distribution").orNull

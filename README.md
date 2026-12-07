@@ -33,6 +33,8 @@ Upstream ships only an x64 MSI. On Windows on ARM that runs under Prism emulatio
 2. It then starts the *Windows ARM64 build*. When upstream has moved to a new version (for example `0.1.43-alpha`), that build publishes a release here, tagged with exactly that version.
 3. On startup, Nuvio checks this repository's releases. When there is a newer one, it offers the update, downloads the ARM64 MSI, and installs it over your current install. It never picks an x64 installer.
 
+**Fork-only updates.** To ship an ARM64 improvement without waiting for a new upstream version, bump `REVISION` in `composeApp/Configuration/ArmRevision.properties`, with `UPSTREAM_VERSION` set to the current upstream version. The build becomes `<version>.arm.<REVISION>` (for example `0.1.42-alpha.arm.1`), gets its own release, and installed apps offer it as an update. When upstream releases a new version, the revision resets to 0 on its own.
+
 If upstream changes the same code this fork changes, the sync stops instead of guessing. It opens an issue titled *Upstream merge needs a manual fix* (GitHub emails you), and nothing is published until that is resolved. Your installed app keeps working meanwhile.
 
 ### Get it
