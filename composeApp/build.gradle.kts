@@ -1508,6 +1508,10 @@ compose.desktop {
             // Skiko's FrameWatcher calls System.gc() every 30 s while frames are
             // being rendered; as a full collection that is a 40-50 ms pause.
             "-XX:+ExplicitGCInvokesConcurrent",
+            // Windows ARM64 fork: 8-byte object headers (JDK 25, JEP 519) mean 10-20% less
+            // heap for object-heavy Compose/Kotlin code, and better use of ARM's smaller caches.
+            // The AOT cache is trained through this same launcher config, so the flags match.
+            "-XX:+UseCompactObjectHeaders".takeIf { isWindowsArm64Host },
             smokePlayerUrl?.takeIf { it.isNotBlank() }?.let { "-Dnuvio.desktop.smokePlayerUrl=$it" },
         )
 
