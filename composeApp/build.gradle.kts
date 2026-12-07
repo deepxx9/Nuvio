@@ -784,6 +784,9 @@ val windowsCppRuntimeDlls = if (isWindowsHost) {
     windowsCppRuntimeDllNames
         .map { File("C:/Windows/System32", it) }
         .filter(File::exists)
+        // On Windows on ARM, System32 also holds x64-only files (vcruntime140_1.dll is the
+        // x64 C++ exception runtime), which an ARM64 process cannot load.
+        .filter { peMachineArch(it).let { arch -> arch == null || arch == windowsPlayerBridgeArch } }
 } else {
     emptyList()
 }
