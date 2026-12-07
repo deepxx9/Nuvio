@@ -913,6 +913,7 @@ val buildWindowsPlayerBridge = tasks.register<Exec>("buildWindowsPlayerBridge") 
 }
 
 val windowsArm64QuickJsDll = layout.projectDirectory.file("src/desktopMain/native/windows/arm64/libquickjs.dll").asFile
+val windowsArm64EngineDll = layout.projectDirectory.file("src/desktopMain/native/windows/arm64/nuvio_engine.dll").asFile
 
 // Reads the COFF machine field of a PE file: 0x8664 = x64, 0xAA64 = ARM64, 0x14C = x86.
 fun peMachineArch(file: File): String? = runCatching {
@@ -947,6 +948,11 @@ val prepareWindowsPlayerRuntime = tasks.register<Sync>("prepareWindowsPlayerRunt
         if (isWindowsArm64Host && !windowsArm64QuickJsDll.exists()) {
             throw GradleException(
                 "Missing ${windowsArm64QuickJsDll.absolutePath}. Build it with scripts/windows-arm64/build-quickjs-arm64.sh.",
+            )
+        }
+        if (isWindowsArm64Host && !windowsArm64EngineDll.exists()) {
+            throw GradleException(
+                "Missing ${windowsArm64EngineDll.absolutePath}. Build it with scripts/windows-arm64/build-engine-arm64.sh.",
             )
         }
     }
@@ -1022,11 +1028,13 @@ tasks.withType<Jar>().configureEach {
         from(windowsPlayerRuntimeOutput) {
             into("native/windows")
         }
-        // The prebuilt torrent engine is x64-only and an ARM64 JVM cannot load it.
-        if (!isWindowsArm64Host) {
-            from(layout.projectDirectory.file("src/desktopMain/native/windows/engine/nuvio_engine.dll")) {
-                into("native/windows")
-            }
+        // An ARM64 JVM cannot load the upstream x64 torrent engine; ARM64 builds use one
+        // built from nuvio-engine source (scripts/windows-arm64/build-engine-arm64.sh).
+        from(
+            if (isWindowsArm64Host) windowsArm64EngineDll
+            else layout.projectDirectory.file("src/desktopMain/native/windows/engine/nuvio_engine.dll").asFile,
+        ) {
+            into("native/windows")
         }
         // quickjs-kt publishes no windows_aarch64 library, so the fork ships its own build
         // (see scripts/windows-arm64/build-quickjs-arm64.sh).

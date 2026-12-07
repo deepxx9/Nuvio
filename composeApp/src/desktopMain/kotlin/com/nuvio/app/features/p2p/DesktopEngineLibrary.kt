@@ -34,6 +34,8 @@ internal object DesktopEngineLibrary {
     private fun requireSupportedArchitecture(platform: DesktopHostOs) {
         if (platform == DesktopHostOs.MACOS) return
         val architecture = System.getProperty("os.arch").orEmpty().lowercase(Locale.ROOT)
+        // Windows ARM64 builds bundle an ARM64 engine (scripts/windows-arm64/build-engine-arm64.sh).
+        if (platform == DesktopHostOs.WINDOWS && architecture in setOf("aarch64", "arm64")) return
         if (architecture !in setOf("amd64", "x86_64", "x64")) {
             throw P2pStreamingException("P2P streaming is not available for $architecture")
         }
