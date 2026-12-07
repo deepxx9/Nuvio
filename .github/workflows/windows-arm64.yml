@@ -274,7 +274,9 @@ jobs:
             foreach ($e in $list) { if ($e -match '\.dll$') { $entries += "$($jar.Name)!$e" } }
           }
           $global:LASTEXITCODE = 0
-          Write-Host "Windows DLLs inside jars:"; $entries | ForEach-Object { Write-Host "  $_" }
+          # Compose unpacks some natives (e.g. skiko-windows-arm64.dll) as loose files in app\.
+          foreach ($dll in Get-ChildItem $app -Filter "*.dll" -File) { $entries += "app/$($dll.Name)" }
+          Write-Host "Windows DLLs in the app folder and inside jars:"; $entries | ForEach-Object { Write-Host "  $_" }
           $armPattern = '(?i)(arm64|aarch64)'
           $required = @{
             'Skiko (rendering)' = '(?i)skiko.*(arm64|aarch64).*\.dll$'
