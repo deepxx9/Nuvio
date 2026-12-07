@@ -125,6 +125,8 @@ jobs:
             sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_|NUVIO_MACOS_)/d' local.properties
           else
             echo "::notice::NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 is not set; building without API keys."
+            # generateRuntimeConfigs declares the file as an input, so it must exist.
+            : > local.properties
           fi
 
       - name: WebView2 SDK
