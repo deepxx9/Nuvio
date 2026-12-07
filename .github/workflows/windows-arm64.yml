@@ -1,0 +1,185 @@
+name: Windows ARM64 build
+
+# Native Windows on ARM build (Surface Pro X / Pro 11, Snapdragon X laptops).
+# Upstream ships only x64, which runs under emulation on these machines.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the MSI as a GitHub release in this repository
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'iosApp/**', 'androidApp/**']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WEBVIEW2_VERSION: 1.0.4078.44
+
+jobs:
+  quickjs:
+    name: QuickJS for windows_aarch64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Install build tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake
+      - name: Build libquickjs.dll from source
+        run: scripts/windows-arm64/build-quickjs-arm64.sh "${RUNNER_TEMP}/libquickjs.dll"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libquickjs-windows-arm64
+          path: ${{ runner.temp }}/libquickjs.dll
+          if-no-files-found: error
+
+  windows-arm64:
+    name: Windows ARM64
+    needs: quickjs
+    runs-on: windows-11-arm
+    env:
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Use the QuickJS built from source
+        uses: actions/download-artifact@v8
+        with:
+          name: libquickjs-windows-arm64
+          path: composeApp/src/desktopMain/native/windows/arm64
+
+      # An ARM64 JDK makes Gradle report os.arch=aarch64, which switches every native
+      # piece (player bridge, WebView2 loader, sherpa-onnx, QuickJS) to ARM64, and jpackage
+      # bundles this same JDK as the app's runtime.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: 25
+          architecture: aarch64
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Check JDK architecture
+        shell: pwsh
+        run: |
+          $arch = (& java -XshowSettings:properties -version 2>&1 | Select-String 'os.arch').ToString()
+          Write-Host $arch
+          if ($arch -notmatch 'aarch64') { throw "Expected an ARM64 JDK, got: $arch" }
+
+      - name: Optional API keys (local.properties)
+        shell: bash
+        run: |
+          # Trakt, Supabase sync and MDBList need keys. Without the secret the app still
+          # builds; those integrations stay unconfigured.
+          if [[ -n "${LOCAL_PROPERTIES_BASE64}" ]]; then
+            printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+            sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_|NUVIO_MACOS_)/d' local.properties
+          else
+            echo "::notice::NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 is not set; building without API keys."
+          fi
+
+      - name: WebView2 SDK
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "webview2"
+          $pkg = Join-Path $env:RUNNER_TEMP "webview2.zip"
+          Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$env:WEBVIEW2_VERSION" -OutFile $pkg
+          Expand-Archive $pkg -DestinationPath $root -Force
+          $lib = Join-Path $root "build\native\arm64\WebView2Loader.dll.lib"
+          if (-not (Test-Path $lib)) { throw "Missing $lib" }
+          "WEBVIEW2_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: ARM64 libmpv
+        shell: pwsh
+        run: ./scripts/windows-arm64/fetch-libmpv-arm64.ps1 -OutDir "$env:RUNNER_TEMP\libmpv-arm64"
+
+      - name: Build MSI and portable app
+        shell: pwsh
+        run: |
+          & .\gradlew.bat `
+            :composeApp:packageReleaseMsi `
+            :composeApp:createReleaseDistributable `
+            "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
+            "-Pnuvio.windows.libmpv.runtimeDir=$env:LIBMPV_ARM64_DIR" `
+            "-Pcompose.desktop.packaging.checkJdkVendor=false" `
+            --no-configuration-cache `
+            --stacktrace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify every bundled native file is ARM64
+        shell: pwsh
+        run: |
+          $app = "composeApp\build\compose\binaries\main-release\app\Nuvio"
+          if (-not (Test-Path $app)) { throw "Portable app not found at $app" }
+          # Unpack the native folders the app extracts from its jar at runtime, then check
+          # the PE machine type of every DLL and EXE (0xAA64 = ARM64).
+          $scan = Join-Path $env:RUNNER_TEMP "native-scan"
+          New-Item -ItemType Directory -Force $scan | Out-Null
+          Get-ChildItem "$app\app" -Filter "*.jar" | ForEach-Object {
+            & tar.exe -xf $_.FullName -C $scan "native/windows" "jni/windows_aarch64" "sherpa-onnx/native/win-arm64" 2>$null
+          }
+          $bad = @()
+          $files = @(Get-ChildItem -Recurse $app, $scan -Include *.dll, *.exe -File)
+          foreach ($f in $files) {
+            $b = [IO.File]::ReadAllBytes($f.FullName)
+            if ($b.Length -lt 0x40 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { continue }
+            $m = [BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 0x3C) + 4)
+            # 0xA641 = ARM64EC/ARM64X, also native on Windows on ARM.
+            if ($m -ne 0xAA64 -and $m -ne 0xA641) { $bad += ('{0}  0x{1:X4}' -f $f.FullName, $m) }
+          }
+          Write-Host "Checked $($files.Count) native files."
+          foreach ($need in @("player_bridge.dll", "libmpv-2.dll", "WebView2Loader.dll", "libquickjs.dll", "sherpa-onnx-jni.dll")) {
+            if (-not ($files | Where-Object Name -eq $need)) { throw "$need is missing from the build." }
+          }
+          if ($bad.Count -gt 0) { $bad | ForEach-Object { Write-Host $_ }; throw "Non-ARM64 native files found." }
+          # tar exits non-zero for jars without those folders; that is expected.
+          $global:LASTEXITCODE = 0
+
+      - name: Collect artifacts
+        id: collect
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "dist"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $msi = Get-ChildItem "composeApp\build\compose\release-msis" -Filter "Nuvio-Windows-arm64-*.msi" | Select-Object -First 1
+          if (-not $msi) { throw "ARM64 MSI not found." }
+          Copy-Item $msi.FullName $out
+          $version = $msi.BaseName -replace '^Nuvio-Windows-arm64-', ''
+          Compress-Archive -Path "composeApp\build\compose\binaries\main-release\app\Nuvio" `
+            -DestinationPath (Join-Path $out "Nuvio-Windows-arm64-$version-portable.zip")
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "dir=$out" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nuvio-windows-arm64-${{ steps.collect.outputs.version }}
+          path: ${{ steps.collect.outputs.dir }}
+          if-no-files-found: error
+
+      - name: Publish release
+        if: inputs.publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.collect.outputs.version }}
+          DIST: ${{ steps.collect.outputs.dir }}
+        run: |
+          tag="${VERSION}-arm64"
+          gh release create "${tag}" "${DIST}"/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "Nuvio ${VERSION} for Windows on ARM" \
+            --prerelease \
+            --notes "Native ARM64 build of upstream Nuvio Desktop ${VERSION}. Install the MSI, or unzip the portable build and run Nuvio.exe. P2P (torrent) streaming is not available on ARM64 yet."
