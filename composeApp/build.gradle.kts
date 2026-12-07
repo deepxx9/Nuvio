@@ -874,6 +874,12 @@ val windowsPlayerBridgeCommand = if (missingWindowsPlayerBridgeInputs.isNotEmpty
         "/DNOMINMAX",
         "/DWIN32_LEAN_AND_MEAN",
         "/permissive-",
+        // Without an optimization flag MSVC builds with /Od, which leaves the frame, JNI and
+        // texture paths unoptimized. player_bridge.cpp has no assert() calls.
+        "/O2",
+        "/Gy",
+        "/Zc:inline",
+        "/DNDEBUG",
         cmdQuote(sourceFile.absolutePath),
         "/I${cmdQuote(javaIncludeDir.absolutePath)}",
         "/I${cmdQuote(javaWin32IncludeDir.absolutePath)}",
@@ -884,6 +890,8 @@ val windowsPlayerBridgeCommand = if (missingWindowsPlayerBridgeInputs.isNotEmpty
         "/link",
         "/NOLOGO",
         "/INCREMENTAL:NO",
+        "/OPT:REF",
+        "/OPT:ICF",
         "/IMPLIB:${cmdQuote(importLibFile.absolutePath)}",
         cmdQuote(windowsWebView2LoaderLib.absolutePath),
         "Ole32.lib",
