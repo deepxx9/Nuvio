@@ -56,6 +56,11 @@ if [[ ! -d "${src}/.git" ]]; then
   fi
   mv "${clone}" "${src}"
 fi
+# A reused checkout may be at an older engine version: always build the pinned tag.
+if [[ "$(git -C "${src}" describe --tags --exact-match 2>/dev/null)" != "v${engine_version}" ]]; then
+  git -C "${src}" fetch --quiet --depth 1 origin tag "v${engine_version}"
+  git -C "${src}" -c advice.detachedHead=false checkout --quiet "v${engine_version}"
+fi
 
 # Boost's own download host is sometimes unreachable; seed the same archive from the
 # SourceForge mirror. The upstream script verifies its SHA-256 either way.

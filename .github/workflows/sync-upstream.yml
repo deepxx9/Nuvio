@@ -21,6 +21,10 @@ concurrency:
 env:
   UPSTREAM_URL: https://github.com/NuvioMedia/NuvioDesktop.git
   UPSTREAM_BRANCH: Dev
+  # Keep LFS files as pointers in the checkout. The merge would otherwise try to download
+  # upstream's new LFS files from this repository's LFS store, which only gets them at
+  # push time (the "Fetch new upstream LFS files" step). The build never needs them.
+  GIT_LFS_SKIP_SMUDGE: "1"
 
 jobs:
   sync:

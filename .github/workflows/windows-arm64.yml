@@ -45,7 +45,7 @@ jobs:
           if-no-files-found: error
 
   engine:
-    name: Torrent engine for Windows ARM64
+    name: Torrent and Usenet engines for Windows ARM64
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -61,10 +61,17 @@ jobs:
         env:
           NUVIO_ENGINE_WORKDIR: ${{ runner.temp }}/engine-work
         run: scripts/windows-arm64/build-engine-arm64.sh "${RUNNER_TEMP}/nuvio_engine.dll"
+      # Same llvm-mingw toolchain; Go fetches the toolchain version go.mod asks for.
+      - name: Build the Usenet engine from source
+        env:
+          NUVIO_USENET_WORKDIR: ${{ runner.temp }}/usenet-work
+        run: scripts/windows-arm64/build-usenet-arm64.sh "${RUNNER_TEMP}/nuvio-usenet.exe"
       - uses: actions/upload-artifact@v7
         with:
           name: nuvio-engine-windows-arm64
-          path: ${{ runner.temp }}/nuvio_engine.dll
+          path: |
+            ${{ runner.temp }}/nuvio_engine.dll
+            ${{ runner.temp }}/nuvio-usenet.exe
           if-no-files-found: error
 
   windows-arm64:
@@ -255,7 +262,7 @@ jobs:
             if ($m -ne 0xAA64 -and $m -ne 0xA641) { $bad += ('{0}  0x{1:X4}' -f $f.FullName, $m) }
           }
           Write-Host "Checked $($files.Count) native files."
-          foreach ($need in @("player_bridge.dll", "libmpv-2.dll", "WebView2Loader.dll", "libquickjs.dll", "sherpa-onnx-jni.dll", "nuvio_engine.dll")) {
+          foreach ($need in @("player_bridge.dll", "libmpv-2.dll", "WebView2Loader.dll", "libquickjs.dll", "sherpa-onnx-jni.dll", "nuvio_engine.dll", "nuvio-usenet.exe")) {
             if (-not ($files | Where-Object Name -eq $need)) { throw "$need is missing from the build." }
           }
           if ($bad.Count -gt 0) { $bad | ForEach-Object { Write-Host $_ }; throw "Non-ARM64 native files found." }
